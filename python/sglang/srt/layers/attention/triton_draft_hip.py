@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Optional
 import torch
 
 from sglang.kernels.ops.attention.mla_window_indices import mla_window_sparse_indices
+from sglang.srt.environ import envs
 from sglang.srt.runtime_context import get_exec
 from sglang.srt.utils import is_gfx95_supported
 from sglang.srt.utils.aiter import use_aiter
@@ -33,13 +34,17 @@ def init_draft_backend(backend: TritonAttnBackend, model_runner: ModelRunner) ->
     # decode partials (all heads under DCP: ~14.5 GiB a rank for K3.1's MLA5 draft).
     backend.runs_decode = not algorithm.is_dflash()
     # The monokernel's DFLASH MLA draft verifies on its own tuning of the
-    # grouped-head kernel (a sliding window, two heads a tile); nothing else does.
+    # grouped-head kernel (a sliding window, two heads a tile);
+    # SGLANG_OPT_ROCM_DFLASH_MLA_DRAFT_VERIFY runs it without the monokernel.
     if (
         algorithm.is_dflash()
         and backend.use_mla
         and backend.topk == 1
         and is_gfx95_supported()
-        and get_exec().kernel.enable_amd_monokernel
+        and (
+            get_exec().kernel.enable_amd_monokernel
+            or envs.SGLANG_OPT_ROCM_DFLASH_MLA_DRAFT_VERIFY.get()
+        )
         and parse_dflash_draft_config(
             draft_hf_config=model_runner.model_config.hf_config
         ).is_mla
