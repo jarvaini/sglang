@@ -13,12 +13,7 @@ from sglang.srt.layers.attention.dsa import dsa_indexer_hip
 from sglang.srt.layers.attention.dsa.utils import aiter_can_use_preshuffle_paged_mqa
 from sglang.srt.layers.cp.utils import is_cp_active
 from sglang.srt.lora.layers import BaseLayerWithLoRA
-from sglang.srt.runtime_context import (
-    get_exec,
-    get_lora,
-    get_parallel,
-    get_spec,
-)
+from sglang.srt.runtime_context import get_lora, get_parallel, get_spec
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 
@@ -31,7 +26,7 @@ def make_rocm_nope_prologue(indexer) -> Optional[RocmNoPEPrologue]:
     ):
         return RocmNoPEPrologue(
             mono_k_norm=aiter_can_use_preshuffle_paged_mqa()
-            and get_exec().kernel.enable_amd_monokernel,
+            and dsa_indexer_hip.mono_k31_indexer_enabled(),
             fp4_index_k=bool(indexer.fp4_index_k),
             allow_draft_extend_v2=bool(
                 indexer.fp4_index_k and get_parallel().attn_dcp_size == 1
