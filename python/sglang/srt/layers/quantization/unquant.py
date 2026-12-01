@@ -118,6 +118,7 @@ if _use_aiter:
 
     from sglang.srt.layers.quantization.unquant_hip import (
         a16w16_into,
+        a16w16_is_tuned,
         prefer_hipblaslt,
     )
 
@@ -1156,7 +1157,17 @@ class UnquantizedLinearMethod(LinearMethodBase):
                 and flydsl_gemm_applies(x, layer.weight, x.dtype)
             ):
                 return flydsl_gemm(x, layer.weight)
-            if _rowmajor_ok and _prefer_triton_a16w16(x, layer.weight):
+            if (
+                _rowmajor_ok
+                and _prefer_triton_a16w16(x, layer.weight)
+                and (
+                    (x.shape[0], layer.weight.shape[0], x.shape[1])
+                    in _gfx950_triton_a16w16_shapes
+                    or not a16w16_is_tuned(
+                        x.shape[0], layer.weight.shape[0], x.shape[1], bias is not None
+                    )
+                )
+            ):
                 return _aiter_triton_a16w16(x, layer.weight, bias, dtype=x.dtype)
             if (
                 _is_gfx1250
