@@ -58,6 +58,7 @@ from sglang.kernels.ops.quantization.dsa_quant_k_cache import (
     quantize_k_cache,
     quantize_k_cache_separate,
 )
+from sglang.kernels.ops.quantization.dsa_quant_mxfp4 import set_mla_kv_buffer_mxfp4
 from sglang.kernels.ops.quantization.fp8_kernel import (
     fp8_dtype,
     saturate_to_fp8_range,
@@ -5240,6 +5241,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
     kv_scale_ue8m0 = False
     fp8_cast_on_write = False
     _backed_view_rows: Optional[int] = None
+    dsa_kv_cache_store_mxfp4 = False
 
     def __init__(
         self,
@@ -5277,6 +5279,15 @@ class MLATokenToKVPool(KVCache, MLAKVView):
         self.qk_rope_head_dim = qk_rope_head_dim
         self.use_dsa = use_dsa
         self.dcp_replicated = dcp_replicated
+        # Out-of-tree pools can register unrelated layouts with uint8 storage.
+        native_uint8 = dtype == torch.uint8 and not current_platform.is_out_of_tree()
+        self.dsa_kv_cache_store_mxfp4 = (
+            native_uint8 and use_dsa and override_kv_cache_dim == 400
+        )
+        if native_uint8 and not self.dsa_kv_cache_store_mxfp4:
+            raise ValueError("native MXFP4 requires DSA, uint8, and a 400-byte row")
+        if self.dsa_kv_cache_store_mxfp4:
+            self._check_native_mxfp4_layout()
         self.dsa_kv_cache_store_fp8 = (
             use_dsa
             and dtype == torch.float8_e4m3fn
@@ -5286,7 +5297,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
         # override kv cache dim is correct and use it directly.
         self.kv_cache_dim = (
             override_kv_cache_dim
-            if self.dsa_kv_cache_store_fp8
+            if self.dsa_kv_cache_store_fp8 or self.dsa_kv_cache_store_mxfp4
             else (kv_lora_rank + qk_rope_head_dim)
         )
 
@@ -5319,6 +5330,28 @@ class MLATokenToKVPool(KVCache, MLAKVView):
                 buffer_info=info,
             ),
         )
+
+    def _check_native_mxfp4_layout(self):
+        if (
+            not self.use_dsa
+            or self.dtype != torch.uint8
+            or self.kv_lora_rank != 512
+            or self.qk_rope_head_dim != 64
+            or self.page_size not in (1, 64)
+            or (
+                self.page_size == 64
+                and (self.size % 64 != 0 or not aiter_can_use_preshuffle_paged_mqa())
+            )
+            or get_parallel().attn_dcp_size != 1
+        ):
+            raise ValueError(
+                "native MXFP4 requires DSA, 512 latent, 64 RoPE, DCP1 and either "
+                "page_size=1 or aligned page_size=64 with AITER preshuffle"
+            )
+
+    def _reject_native_mxfp4(self, operation):
+        if self.dsa_kv_cache_store_mxfp4:
+            raise NotImplementedError(f"native MXFP4 does not support {operation}")
 
     def _mla_buffer_info(self):
         from sglang.srt.mem_cache.device_pool_info import MLABufferInfo
@@ -5446,6 +5479,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
 
     # for disagg
     def get_contiguous_buf_infos(self):
+        self._reject_native_mxfp4("disaggregation")
         # MLA has only one kv_buffer, so only the information of this buffer needs to be returned.
         # Register only the backed rows (0 for a skipped layer).
         row_bytes = self.kv_cache_dim * self.store_dtype.itemsize
@@ -5466,6 +5500,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
         return self._read_buffer(layer_id)
 
     def get_value_buffer(self, layer_id: int):
+        self._reject_native_mxfp4("raw value views")
         if self.layer_transfer_counter is not None:
             self.layer_transfer_counter.wait_until(layer_id - self.start_layer)
 
@@ -5564,6 +5599,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
         layer_id = (
             layer_id_override if layer_id_override is not None else layer.layer_id
         )
+        self._reject_native_mxfp4("combined-row writes")
         assert not self.dsa_kv_cache_store_fp8
         # No DCP-aware variant is possible: the two backends reaching this door
         # disagree on the loc space (flashinfer-MLA widened, Triton collapsed).
@@ -5595,6 +5631,9 @@ class MLATokenToKVPool(KVCache, MLAKVView):
         cache_k_nope: torch.Tensor,
         cache_k_rope: torch.Tensor,
     ) -> None:
+        if self.dsa_kv_cache_store_mxfp4:
+            set_mla_kv_buffer_mxfp4(dst_buffer, loc, cache_k_nope, cache_k_rope)
+            return
         assert not (
             self.write_loc_is_dcp_resolved
             and (self.use_dsa or self.dsa_kv_cache_store_fp8)
@@ -5707,6 +5746,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
         dst_dtype: Optional[torch.dtype] = None,
         layer_id_override: Optional[int] = None,
     ):
+        self._reject_native_mxfp4("raw MLA gathers")
         # get k nope and k rope from the kv buffer, and optionally cast them to dst_dtype.
         layer_id = (
             layer_id_override if layer_id_override is not None else layer.layer_id
@@ -5747,6 +5787,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
             kv_cache[tgt_loc_flat] = kv_cache[src_loc_flat]
 
     def get_cpu_copy(self, indices, mamba_indices=None, req_pool_index=None):
+        self._reject_native_mxfp4("CPU offload/retraction")
         indices = maybe_dcp_kernel_indices(
             indices, self._write_loc_dcp_span, get_parallel().attn_dcp_rank
         )
@@ -5769,6 +5810,7 @@ class MLATokenToKVPool(KVCache, MLAKVView):
     def load_cpu_copy(
         self, kv_cache_cpu, indices, mamba_indices=None, req_pool_index=None
     ):
+        self._reject_native_mxfp4("CPU offload/retraction")
         indices = maybe_dcp_kernel_indices(
             indices, self._write_loc_dcp_span, get_parallel().attn_dcp_rank
         )
@@ -5995,6 +6037,16 @@ class DSATokenToKVPool(MLATokenToKVPool):
         use_fp4_indexer: bool = False,
         post_capture_active: bool = False,
     ):
+        if dtype == torch.uint8 and not current_platform.is_out_of_tree() and (
+            index_kpool != 1
+            or index_kpool_compress
+            or index_head_dim != 128
+            or use_fp4_indexer
+            or get_exec().kernel.enable_dsa_fp4_indexer
+        ):
+            raise ValueError(
+                "native MXFP4 requires the unchanged, uncompressed FP8 DSA index cache"
+            )
         override_dim = (
             kv_cache_dim if kv_cache_dim != kv_lora_rank + qk_rope_head_dim else None
         )
@@ -6253,6 +6305,7 @@ class DSATokenToKVPool(MLATokenToKVPool):
         )
 
     def get_compress_tail_buf_infos(self):
+        self._reject_native_mxfp4("disaggregation")
         if not self.kpool_use_compress:
             return [], [], []
         transfer_layer_ids = list(range(self.layer_num))
@@ -6433,6 +6486,7 @@ class DSATokenToKVPool(MLATokenToKVPool):
         mamba_indices=None,
         req_pool_index=None,
     ):
+        self._reject_native_mxfp4("CPU offload/retraction")
         super().load_cpu_copy(
             kv_cache_cpu_dict["kv"],
             indices,
@@ -6450,6 +6504,7 @@ class DSATokenToKVPool(MLATokenToKVPool):
         torch.cuda.synchronize()
 
     def get_state_buf_infos(self):
+        self._reject_native_mxfp4("disaggregation")
         return self.index_key_cache.state_buf_infos()
 
     def get_kv_size_bytes(self):

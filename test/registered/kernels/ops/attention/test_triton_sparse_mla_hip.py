@@ -415,12 +415,21 @@ def _keys_reference(q, keys, idx, sm_scale):
 
 @pytest.mark.parametrize("hardware", [False, True], ids=["software", "gfx950"])
 @pytest.mark.parametrize(
-    "reader,natural", [("split_dim", True), ("fused", False), ("split_k", True)]
+    "reader,natural",
+    [
+        ("split_dim", True),
+        ("fused", False),
+        ("fused", True),
+        ("split_k", False),
+        ("split_k", True),
+    ],
 )
 def test_mxfp4_reader_matches_dense_keys(monkeypatch, reader, natural, hardware):
-    if hardware and not tsm._mxfp4_hw_unpack_supported(torch.cuda.current_device()):
+    from sglang.kernels.ops.attention.dsa import triton_sparse_mla as mla
+
+    if hardware and not mla._mxfp4_hw_unpack_supported(torch.cuda.current_device()):
         pytest.skip("native pair conversion requires gfx950")
-    monkeypatch.setattr(tsm, "_mxfp4_hw_unpack_supported", lambda _: hardware)
+    monkeypatch.setattr(mla, "_mxfp4_hw_unpack_supported", lambda _: hardware)
     torch.manual_seed(31)
     device = "cuda"
     # Deliberate row padding would be read as the next slot with a 400-byte stride.
@@ -444,7 +453,7 @@ def test_mxfp4_reader_matches_dense_keys(monkeypatch, reader, natural, hardware)
     scale = 576**-0.5
     args = (q[..., :512], q[..., 512:], rows, idx.unsqueeze(1), scale)
     if reader == "split_dim":
-        out, lse = tsm._triton_sparse_mla_fwd_single(
+        out, lse = mla._triton_sparse_mla_fwd_single(
             *args, return_lse=True, kv_format="mxfp4"
         )
     else:
