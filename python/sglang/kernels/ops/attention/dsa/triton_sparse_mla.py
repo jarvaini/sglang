@@ -1976,8 +1976,9 @@ def _triton_sparse_mla_fwd_splitk(
 # ---------------------------------------------------------------------------
 
 
-# 16..512 verify rows take the gfx950 HIP split-K (faster on MI355X); fewer stay on Triton split-K
+# FP8 keeps Triton split-K below 16 rows; opt-in MXFP4 uses HIP from row 1.
 _HIP_SPLIT_MIN_ROWS = 16
+_MXFP4_HIP_SPLIT_MIN_ROWS = 1
 _HIP_SPLIT_MAX_ROWS = 512
 
 
@@ -2095,14 +2096,12 @@ def triton_sparse_mla_fwd(
             )
     if (
         kv_mxfp4
-        and _HIP_SPLIT_MIN_ROWS <= seq <= _HIP_SPLIT_MAX_ROWS
+        and _MXFP4_HIP_SPLIT_MIN_ROWS <= seq <= _HIP_SPLIT_MAX_ROWS
         and os.environ.get("SGLANG_MXFP4_NATIVE_PREFILL_GFX950") == "1"
         and is_gfx95_supported()
     ):
-        from sglang.kernels.ops.attention.dsa.sparse_mla_prefill_gfx950 import (
-            sparse_mla_decode_splits,
-        )
         from sglang.kernels.ops.attention.dsa.sparse_mla_prefill_mxfp4_gfx950 import (
+            sparse_mla_mxfp4_decode_splits,
             sparse_mla_split_mxfp4_gfx950,
             supports_sparse_mla_prefill_mxfp4_gfx950,
         )
@@ -2114,7 +2113,7 @@ def triton_sparse_mla_fwd(
                 kv,
                 indices,
                 sm_scale,
-                sparse_mla_decode_splits(seq),
+                sparse_mla_mxfp4_decode_splits(seq, topk),
                 d_v=d_v,
                 return_lse=return_lse,
             )
