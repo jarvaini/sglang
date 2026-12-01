@@ -83,6 +83,14 @@ class LinearAttnBackends(msgspec.Struct, frozen=True):
     verify_substituted: bool = False
 
 
+def resolve_linear_attn_verify_backend(
+    decode: str, verify: Optional[str]
+) -> LinearAttnKernelBackend:
+    if verify is None:
+        verify = decode if decode in ("flashinfer", "intel_xpu") else "triton"
+    return LinearAttnKernelBackend(verify)
+
+
 def bound_linear_attn_backends() -> LinearAttnBackends:
     """The kernel choice of the model whose scope is current.
 
