@@ -193,6 +193,7 @@ if _is_gfx95:
         mono_output_gate_hip,
         run_chunked_o_proj_hip,
     )
+    from sglang.srt.models.kimi_k3_amd import row_int4
     from sglang.srt.models.kimi_k3_amd.moe import (
         KimiK3MoEHip,
         link_hip_paths,
@@ -3712,6 +3713,8 @@ class KimiK3DecoderLayer(nn.Module):
             and forward_batch.forward_mode == ForwardMode.EXTEND
             and hidden_states.shape[0] >= 4096
             and getattr(self, "_row_shards", None) is not None
+            # the INT4 attention-output reduce-scatter runs after the whole o_proj
+            and not row_int4.takes("attn")
             and not get_is_capture_mode()
             and not torch.compiler.is_compiling()
         ):
