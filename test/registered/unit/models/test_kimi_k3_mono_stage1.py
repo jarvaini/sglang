@@ -159,7 +159,11 @@ class TestKimiK3MergedMLAFront(CustomTestCase):
             self.assertEqual(set(pre), {"k", "w"})
             self.assertTrue(torch.equal(pre["k"], key))
             self.assertTrue(torch.equal(pre["w"], weights))
-            self.assertTrue(pre["w"].is_contiguous())
+            parts = (*attn._stage1_parts, pre["k"], pre["w"])
+            for part, view in zip(parts, (qkv, gate, key, weights)):
+                self.assertEqual(
+                    (part.data_ptr(), part.stride()), (view.data_ptr(), view.stride())
+                )
             attn._pre_o_proj_out = gate
 
         with patch.object(DeepseekV2AttentionMLA, "forward", side_effect=attend):

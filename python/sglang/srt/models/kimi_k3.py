@@ -3263,8 +3263,8 @@ class KimiK3MLAAttention(DeepseekV2AttentionMLA):
             raise ValueError("incompatible Kimi monokernel Stage 1 input")
         if "_mono_pre" in self.__dict__ or "_mono_pre" in self.indexer.__dict__:
             raise RuntimeError("conflicting monokernel projection inputs")
-        # Keep the original consumer strides, including on a partial bucket.
-        qkv, gate, key, weights = (part.contiguous() for part in stage1.split(dims, -1))
+        # Column views of the launch's buffer; every consumer takes a row stride.
+        qkv, gate, key, weights = stage1.split(dims, -1)
         self._stage1_parts = (qkv, gate)
         self.indexer.__dict__["_mono_pre"] = {"k": key, "w": weights}
 

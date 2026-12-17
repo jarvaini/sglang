@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import torch
 
@@ -33,6 +33,20 @@ def _jit_mla_output_gate_module() -> Module:
     )
 
 
+def _gate_rows(gate: torch.Tensor) -> Optional[torch.Tensor]:
+    """gate as [T, W] rows; a 2-D gate may be a column slice of a wider row."""
+    if gate.is_contiguous():
+        return gate.view(-1, gate.shape[-1])
+    if (
+        gate.dim() == 2
+        and gate.stride(1) == 1
+        and gate.stride(0) % 4 == 0
+        and gate.data_ptr() % 8 == 0
+    ):
+        return gate
+    return None
+
+
 def covered(x: torch.Tensor, gate: torch.Tensor) -> bool:
     return (
         x.is_cuda
@@ -42,7 +56,8 @@ def covered(x: torch.Tensor, gate: torch.Tensor) -> bool:
         and gate.dtype == torch.bfloat16
         and x.shape == gate.shape
         and x.is_contiguous()
-        and gate.is_contiguous()
+        and _gate_rows(gate) is not None
+        and x.shape[-1] % 4 == 0
         and x.numel() % 8 == 0
         and x.numel() > 0
     )
@@ -53,5 +68,8 @@ def kimi_k3_mla_output_gate(x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor
     """out = bf16(x * bf16(sigmoid(gate))); double rounding matches the
     unfused torch.sigmoid + mul pair bit-for-bit. Caller checks covered()."""
     out = torch.empty_like(x)
-    _jit_mla_output_gate_module().run(x.view(-1), gate.view(-1), out.view(-1))
+    width = x.shape[-1]
+    _jit_mla_output_gate_module().run(
+        x.view(-1, width), _gate_rows(gate), out.view(-1, width)
+    )
     return out
