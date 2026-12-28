@@ -752,18 +752,16 @@ def _filter_topk_supported(indexer) -> bool:
 
 
 def filter_topk_usable(indexer, metadata, forward_batch, rows: int, n_kv: int) -> bool:
-    """Whether the ragged top-k of this rank's ``rows`` extend rows over ``n_kv``
-    gathered index K rows can come from prefill_filter_topk_hip: the top-k of the
-    FlyDSL fp8_mqa_logits scores the dense path ranks, without the logits matrix."""
+    """Whether the top-k of this rank's ``rows`` extend rows over ``n_kv`` gathered
+    index K rows can come from prefill_filter_topk_hip: the top-k of the FlyDSL
+    fp8_mqa_logits scores the dense path ranks, without the logits matrix."""
     from sglang.kernels.ops.attention.dsa import prefill_filter_topk_hip as filter_hip
-    from sglang.srt.layers.attention.dsa.dsa_topk_backend import TopkTransformMethod
 
     if not (
         indexer._filter_topk
         and n_kv <= filter_hip.MAX_KEYS
         and metadata.topk_backend.is_sgl_kernel()
         and not metadata.force_unfused_topk
-        and metadata.topk_transform_method == TopkTransformMethod.RAGGED
         and not torch.cuda.is_current_stream_capturing()
     ):
         return False
@@ -803,10 +801,11 @@ def filter_topk(
     kv_fp8,
     ks: torch.Tensor,
     ke: torch.Tensor,
-    offsets: torch.Tensor,
+    offsets: Optional[torch.Tensor],
     out: torch.Tensor,
 ) -> None:
-    """Write the rows' ragged top-k to ``out`` (see filter_topk_usable)."""
+    """Write the rows' top-k to ``out`` (see filter_topk_usable): ragged indices with
+    ``offsets``, request-relative positions without."""
     from sglang.kernels.ops.attention.dsa import prefill_filter_topk_hip as filter_hip
 
     kv, scale = kv_fp8

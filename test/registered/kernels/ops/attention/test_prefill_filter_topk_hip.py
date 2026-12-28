@@ -120,6 +120,30 @@ def test_selects_the_dense_path_topk(shape, rows, keys, splits):
     assert torch.equal(got, want.sort(dim=1).values)
 
 
+@pytest.mark.parametrize("shape", ["causal", "two-requests"])
+def test_paged_transform_maps_the_dense_path_topk(shape):
+    """Without offsets the filter emits request-relative positions; through the page
+    table they are the dense top-k's paged indices (the PAGED transform)."""
+    from sglang.kernels.ops.attention.topk_page_table import topk_page_table_transform_
+
+    rows, keys, page_size = 301, 40000, 64
+    q, weights, kv, scale = _inputs(rows, keys, seed=23)
+    ks, ke = _windows(rows, keys, shape)
+    logits, window = _dense_logits(q, weights, kv, scale, ks, ke)
+    want, _ = _reference(logits, window, ks)
+    row_batch = (ks > 0).to(torch.int32)
+    pages = -(-keys // page_size)
+    gen = torch.Generator().manual_seed(29)
+    page_table = torch.randperm(2 * pages, generator=gen).view(2, pages)
+    page_table = page_table.to(torch.int32).cuda()
+    out = topk_page_table_transform_(
+        _run(q, weights, kv, scale, ks, ke), page_table, row_batch, page_size
+    )
+    want_pages = page_table[row_batch.long()[:, None], want // page_size]
+    want = want_pages.long() * page_size + want % page_size
+    assert torch.equal(out.long().sort(dim=1).values, want.sort(dim=1).values)
+
+
 def test_equal_scores_resolve_to_the_lowest_positions():
     """Every score has 16 copies, so the k-th place falls inside a run of equal
     scores: the copies at the lowest positions are selected, and the selected scores
@@ -261,13 +285,11 @@ def test_mixed_batch_gate_and_chunk_rows():
     filter's chunks are sized by its own workspace, not by a [rows, keys] logits row
     it never allocates."""
     from sglang.srt.layers.attention.dsa import dsa_indexer_hip
-    from sglang.srt.layers.attention.dsa.dsa_topk_backend import TopkTransformMethod
 
     indexer = SimpleNamespace(_filter_topk=True)
     metadata = SimpleNamespace(
         topk_backend=SimpleNamespace(is_sgl_kernel=lambda: True),
         force_unfused_topk=False,
-        topk_transform_method=TopkTransformMethod.RAGGED,
     )
 
     def usable(seq_lens, extend_lens):

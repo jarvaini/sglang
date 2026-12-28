@@ -2259,7 +2259,6 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
 
         filter_topk = (
             _is_gfx95_supported
-            and global_topk_offset is not None
             and dst.is_contiguous()
             and dsa_indexer_hip.filter_topk_usable(
                 self, metadata, forward_batch, row_hi - row_lo, k_offset
@@ -2274,11 +2273,22 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             end = min(start + max_rows, row_hi)
 
             if filter_topk:
+                out_chunk = dst[start - dst_base : end - dst_base]
                 dsa_indexer_hip.filter_topk(
                     self, q_fp8[start:end], weights[start:end], kv_fp8,
-                    ks[start:end], ke[start:end], global_topk_offset[start:end],
-                    dst[start - dst_base : end - dst_base],
+                    ks[start:end], ke[start:end],
+                    None if global_topk_offset is None else global_topk_offset[start:end],
+                    out_chunk,
                 )  # fmt: skip
+                if global_topk_offset is None:
+                    # PAGED: request-relative positions through the page table, as the
+                    # sampled prefill top-k does
+                    topk_page_table_transform_(
+                        out_chunk,
+                        metadata.get_page_table_64(),
+                        token_to_batch_idx[start:end],
+                        metadata.attn_metadata.page_size,
+                    )
                 start = end
                 continue
 
