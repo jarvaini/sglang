@@ -289,6 +289,26 @@ def _broadcast_indexer_topk_from_rank0(
     return topk_indices
 
 
+def dsa_verify_share_pages(forward_batch: ForwardBatch, rows: int) -> int:
+    """Draft rows per request when this batch takes the shared-page logits
+    kernel, else 0. Shared by the fused and the hist top-k paths."""
+    if not forward_batch.forward_mode.is_target_verify():
+        return 0
+    if get_is_capture_mode():
+        from sglang.srt.model_executor.runner_utils.capture_mode import (
+            get_capture_attention_variant,
+        )
+
+        if get_capture_attention_variant() == DSA_SPARSE_SHARED_PAGES:
+            return rows // forward_batch.batch_size
+        return 0
+    if rows <= DSA_SHARED_PAGES_MAX_ROWS:
+        max_kv_len = dsa_max_kv_len(forward_batch)
+        if max_kv_len is not None and dsa_share_logits_pages(rows, max_kv_len):
+            return rows // forward_batch.batch_size
+    return 0
+
+
 def _skips_eager_idle(forward_batch: ForwardBatch) -> bool:
     """Whether the indexer returns all-invalid rows without running: an eager
     IDLE forward (a DP-attention rank padded with no requests) has no valid
@@ -1127,20 +1147,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
         kv_read = self._get_index_k_read_buffer(pool, layer_id).view(fp8_dtype)
         # MTP verify rows of one request read the same pages; long enough
         # contexts share them (a graph variant under capture, chosen on the host).
-        # share_pages is the draft rows per request, or 0 when off.
-        share_pages = 0
-        if forward_batch.forward_mode.is_target_verify():
-            if get_is_capture_mode():
-                from sglang.srt.model_executor.runner_utils.capture_mode import (
-                    get_capture_attention_variant,
-                )
-
-                if get_capture_attention_variant() == DSA_SPARSE_SHARED_PAGES:
-                    share_pages = rows // forward_batch.batch_size
-            elif rows <= DSA_SHARED_PAGES_MAX_ROWS:
-                max_kv_len = dsa_max_kv_len(forward_batch)
-                if max_kv_len is not None and dsa_share_logits_pages(rows, max_kv_len):
-                    share_pages = rows // forward_batch.batch_size
+        share_pages = dsa_verify_share_pages(forward_batch, rows)
         return state.run(
             x=x,
             q_lora=q_lora,

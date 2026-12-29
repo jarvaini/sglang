@@ -338,6 +338,8 @@ def hist_topk_paged(
     _, _, logits_mod, topk_mod = loader.modules()
     kv_read = indexer._get_index_k_read_buffer(pool, layer_id).view(fp8_dtype)
     logits = ws.logits[:rows, : blocks * PAGE_SIZE]
+    from sglang.srt.layers.attention.dsa.dsa_indexer import dsa_verify_share_pages
+
     out = torch.empty((rows, INDEX_TOPK), dtype=torch.int32, device=q_fp8.device)
     logits_mod.logits_hist(
         q_fp8,
@@ -348,6 +350,7 @@ def hist_topk_paged(
         logits,
         ws.ghist[:rows],
         loader.LOGITS_BLOCKS_PER_ROW,
+        dsa_verify_share_pages(forward_batch, rows),
     )
     topk_mod.topk_transform(
         logits,
