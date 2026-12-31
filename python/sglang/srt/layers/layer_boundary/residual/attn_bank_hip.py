@@ -16,6 +16,7 @@ from sglang.srt.layers.layer_boundary.contracts import ReadoutFusion
 from sglang.srt.layers.layer_boundary.layout import SumGroup
 from sglang.srt.models.kimi_k3_amd import row_int4
 from sglang.srt.runtime_context import get_parallel
+from sglang.srt.utils import print_info_once
 
 if TYPE_CHECKING:
     from sglang.srt.layers.attn_residual import AttnResidual
@@ -57,7 +58,8 @@ def gather_row_shards(
         rows = torch.nn.functional.pad(rows, (0, 0, 0, width - rows.shape[0]))
     gathered = rows.new_empty(width * group.world_size, rows.shape[1])
     if int4:
-        row_int4.all_gather(gathered, rows.contiguous(), group)
+        if row_int4.all_gather(gathered, rows.contiguous(), group):
+            print_info_once("Kimi-K3 row-sharded stream: INT4 attention-read gather")
     else:
         group.all_gather_into_tensor(gathered, rows.contiguous())
     return gathered[:num_tokens]

@@ -898,6 +898,8 @@ class KimiK3MoEHip:
             rows * tp == num_tokens
             and sp_pad_rows(num_tokens, self.moe.moe_hidden_size, tp)[0] == rows
         ):
+            if self.row_stream:
+                print_info_once("Kimi-K3 row-sharded stream: MoE raw_bf16_sp epilogue")
             return self._sdma_op(
                 x, x_scale, topk_ids, topk_weights, "raw_bf16_sp", None
             ).out

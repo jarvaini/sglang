@@ -175,8 +175,10 @@ def reduce_scatter(call: str, out: torch.Tensor, full: torch.Tensor, group) -> N
         group.reduce_scatter_tensor(out, full)
 
 
-def all_gather(out: torch.Tensor, shard: torch.Tensor, group) -> None:
+def all_gather(out: torch.Tensor, shard: torch.Tensor, group) -> bool:
     """``group.all_gather_into_tensor(out, shard)``, on the INT4 codec when the
-    stream is switched on and follows an INT4 reduce-scatter."""
-    if _comm is None or not _comm.all_gather(out, shard):
-        group.all_gather_into_tensor(out, shard)
+    stream is switched on and follows an INT4 reduce-scatter. True if it ran on INT4."""
+    if _comm is not None and _comm.all_gather(out, shard):
+        return True
+    group.all_gather_into_tensor(out, shard)
+    return False
