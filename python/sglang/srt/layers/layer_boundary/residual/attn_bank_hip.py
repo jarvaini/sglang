@@ -45,15 +45,21 @@ def row_shard(num_tokens: int, world: int, rank: int) -> Tuple[int, int]:
     return start, max(0, min(rows, num_tokens - start))
 
 
-def gather_row_shards(rows: torch.Tensor, num_tokens: int) -> torch.Tensor:
+def gather_row_shards(
+    rows: torch.Tensor, num_tokens: int, int4: bool = False
+) -> torch.Tensor:
     """All num_tokens rows from every rank's row_shard of them (each rank's
-    shard padded to the equal all-gather width)."""
+    shard padded to the equal all-gather width). int4 takes the stream's INT4
+    all-gather when it is switched on."""
     group = get_parallel().attn_tp_group
     width = -(-num_tokens // group.world_size)
     if rows.shape[0] < width:
         rows = torch.nn.functional.pad(rows, (0, 0, 0, width - rows.shape[0]))
     gathered = rows.new_empty(width * group.world_size, rows.shape[1])
-    group.all_gather_into_tensor(gathered, rows.contiguous())
+    if int4:
+        row_int4.all_gather(gathered, rows.contiguous(), group)
+    else:
+        group.all_gather_into_tensor(gathered, rows.contiguous())
     return gathered[:num_tokens]
 
 
@@ -76,7 +82,7 @@ def gather_stream_read(bank: "AttnResidual", normed: torch.Tensor) -> torch.Tens
         or normed.shape[0] == total
     ):
         return normed
-    return gather_row_shards(normed, total)
+    return gather_row_shards(normed, total, int4=True)
 
 
 def gather_stream_output(

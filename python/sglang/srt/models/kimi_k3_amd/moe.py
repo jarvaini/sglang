@@ -895,8 +895,7 @@ class KimiK3MoEHip:
         num_tokens, tp = x.shape[0], self.moe.tp_size
         # raw_bf16_sp gives rank r rows [r*l, (r+1)*l), l = sp_pad_rows(T)[0]: our shards iff T = tp*l
         if (
-            not self.row_stream
-            and rows * tp == num_tokens
+            rows * tp == num_tokens
             and sp_pad_rows(num_tokens, self.moe.moe_hidden_size, tp)[0] == rows
         ):
             return self._sdma_op(
